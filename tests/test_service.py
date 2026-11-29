@@ -184,3 +184,61 @@ def test_upload_too_large(tmp_path, monkeypatch, samples):
     with TestClient(create_app()) as c:
         r = submit(c, samples / "sample.mp4", ins({"op": "cut_range", "start": 1, "end": 2}))
         assert r.status_code == 413 and r.json()["error"] == "file_too_large"
+
+
+def test_whitespace_text_rejected(client, samples):
+    r1 = submit(client, samples / "sample.mp4", ins({"op": "overlay_text", "text": "   ", "at": 0, "duration": 2}))
+    assert r1.status_code == 422 and r1.json()["error"] == "invalid_instructions"
+    r2 = submit(client, samples / "sample.mp4", ins({"op": "captions", "source": "manual", "segments": [{"start": 0, "end": 2, "text": "\t  "}]}))
+    assert r2.status_code == 422 and r2.json()["error"] == "invalid_instructions"
+
+
+def test_missing_output_returns_404(tmp_path, monkeypatch, samples):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    with TestClient(create_app()) as c:
+        j, _ = render_ok(c, samples / "sample.mp4", ins({"op": "cut_range", "start": 1, "end": 2}))
+        jdir = data_dir / "jobs" / j["job_id"]
+        assert not list(jdir.glob("input.*"))
+        assert not list(jdir.glob("step*.mp4"))
+        (jdir / "output.mp4").unlink()
+        r = c.get(f"/v1/render-jobs/{j['job_id']}/output", headers=KEY)
+        assert r.status_code == 404 and r.json()["error"] == "not_found"
+
+
+def test_outro_beyond_duration_error_and_temp_cleanup(tmp_path, monkeypatch, samples):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    with TestClient(create_app()) as c:
+        r = submit(c, samples / "sample.mp4", ins({"op": "shorten_segment", "segment": "outro", "target_duration_s": 1, "segment_start_s": 25}))
+        j = wait(c, r.json()["job_id"])
+        assert j["status"] == "failed" and "beyond the video duration" in j["error"]
+        jdir = data_dir / "jobs" / j["job_id"]
+        assert not list(jdir.glob("input.*"))
+        assert not list(jdir.glob("step*.mp4"))
+
+
+def test_studio_ui_and_no_auth_mode_and_blank_env(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    orphan = data_dir / "jobs" / "rj_deadbeef"
+    orphan.mkdir(parents=True)
+    (orphan / "input.mp4").write_bytes(b"partial")
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("REELHOUSE_ALLOW_NO_AUTH", "1")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.setenv("MAX_UPLOAD_MB", "")
+    monkeypatch.setenv("WORKERS", " ")
+    with TestClient(create_app()) as c:
+        assert not orphan.exists()
+        h = c.get("/health")
+        assert h.status_code == 200 and h.json()["status"] == "ok" and h.json()["auth_required"] is False
+        ui = c.get("/")
+        assert ui.status_code == 200 and "text/html" in ui.headers["content-type"]
+        assert ui.headers.get("x-content-type-options") == "nosniff"
+        css = c.get("/static/styles.css")
+        js = c.get("/static/app.js")
+        assert css.status_code == 200 and "text/css" in css.headers["content-type"]
+        assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+

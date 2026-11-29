@@ -64,6 +64,12 @@ class OverlayText(_Base):
     style: Style = "bold-yellow"
     max_words_per_line: int = Field(default=4, ge=1, le=12)
 
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.text.strip():
+            raise ValueError("text must not be empty or whitespace only")
+        return self
+
 
 class CaptionSegment(_Base):
     start: float = Field(ge=0)
@@ -72,6 +78,8 @@ class CaptionSegment(_Base):
 
     @model_validator(mode="after")
     def _check(self):
+        if not self.text.strip():
+            raise ValueError("caption text must not be empty or whitespace only")
         if self.end <= self.start:
             raise ValueError("caption end must be greater than start")
         return self

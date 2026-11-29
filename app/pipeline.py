@@ -35,9 +35,9 @@ def _remove_range(step: Step, src: Path, dst: Path, a: float, b: float, info: di
         raise MediaError("That cut would remove the entire video")
     audio, parts = info["has_audio"], []
     for i, (s, e) in enumerate(keeps):
-        parts.append(f"[0:v]trim=start={t3(s)}:end={t3(e)},setpts=PTS-STARTPTS[v{i}]")
+        parts.append(f"[0:v:0]trim=start={t3(s)}:end={t3(e)},setpts=PTS-STARTPTS[v{i}]")
         if audio:
-            parts.append(f"[0:a]atrim=start={t3(s)}:end={t3(e)},asetpts=PTS-STARTPTS[a{i}]")
+            parts.append(f"[0:a:0]atrim=start={t3(s)}:end={t3(e)},asetpts=PTS-STARTPTS[a{i}]")
     if len(keeps) == 1:
         vl, al = "[v0]", "[a0]"
     else:
@@ -65,10 +65,12 @@ def _shorten(step: Step, op: ShortenSegment, src: Path, dst: Path, info: dict) -
     else:
         start = op.segment_start_s
         if start is None:
-            scenes = detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s)
+            scenes = [t for t in detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s) if 0.2 <= t <= total - 0.2]
             if not scenes:
                 raise MediaError("Could not detect where the outro starts (no scene change found). Provide segment_start_s.")
             start = scenes[-1]
+        if start >= total - 0.01:
+            raise MediaError(f"Outro start {start:.2f}s is at or beyond the video duration {total:.2f}s")
         if total - start <= tgt + 0.01:
             raise MediaError(f"The outro is {total - start:.2f}s, which is not longer than the target {tgt:.2f}s; nothing to trim")
         a, b = (start + tgt, total) if keep == "first" else (start, total - tgt)
@@ -116,23 +118,27 @@ def _captions(step: Step, op, src: Path, dst: Path, info: dict, idx: int) -> Non
 
 def render(src: Path, job_dir: Path, ins: Instructions, settings: Settings, progress: Callable[[float], None]) -> Path:
     n, cur, info = len(ins.operations), src, probe(src)
-    for i, op in enumerate(ins.operations):
-        dst = job_dir / f"step{i}.mp4"
-        step = Step(settings, lambda f, i=i: progress((i + f) / n * 0.97), job_dir)
-        if isinstance(op, ShortenSegment):
-            _shorten(step, op, cur, dst, info)
-        elif isinstance(op, CutRange):
-            _remove_range(step, cur, dst, op.start, op.end, info)
-        elif isinstance(op, Reframe):
-            _reframe(step, op, cur, dst, info)
-        else:
-            _captions(step, op, cur, dst, info, i)
-        info = probe(dst)
-        if cur != src:
-            cur.unlink(missing_ok=True)
-        cur = dst
     final = job_dir / "output.mp4"
-    cur.replace(final)
-    for f in job_dir.glob("cap_*.txt"):
-        f.unlink(missing_ok=True)
-    return final
+    try:
+        for i, op in enumerate(ins.operations):
+            dst = job_dir / f"step{i}.mp4"
+            step = Step(settings, lambda f, i=i: progress((i + f) / n * 0.97), job_dir)
+            if isinstance(op, ShortenSegment):
+                _shorten(step, op, cur, dst, info)
+            elif isinstance(op, CutRange):
+                _remove_range(step, cur, dst, op.start, op.end, info)
+            elif isinstance(op, Reframe):
+                _reframe(step, op, cur, dst, info)
+            else:
+                _captions(step, op, cur, dst, info, i)
+            info = probe(dst)
+            if cur != src:
+                cur.unlink(missing_ok=True)
+            cur = dst
+        cur.replace(final)
+        return final
+    finally:
+        for f in job_dir.glob("step*.mp4"):
+            f.unlink(missing_ok=True)
+        for f in job_dir.glob("cap_*.txt"):
+            f.unlink(missing_ok=True)

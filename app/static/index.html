@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="REELHOUSE Render Studio — professional browser workspace for trimming, reframing, and captioning videos with FFmpeg.">
+  <title>REELHOUSE — Render Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f59e0b' stroke-width='2'%3E%3Crect x='2.5' y='4' width='19' height='16' rx='3' fill='%23111318'/%3E%3Cpath d='M10 9l5 3-5 3z' fill='%23f59e0b' stroke='none'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="4" width="19" height="16" rx="3"/>
+            <path d="M7 4v16M17 4v16M2.5 9.5H7m-4.5 5H7m10-5h4.5m-4.5 5h4.5"/>
+            <path d="M10.5 9.5 14.5 12l-4 2.5z" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">REELHOUSE</span>
+          <span class="brand-sub">Render Studio</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="conn-chip" id="connToggle" aria-expanded="false" aria-controls="authDrawer">
+          <span class="status-dot" id="connDot" aria-hidden="true"></span>
+          <span class="conn-label" id="connLabel">Checking engine…</span>
+          <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+
+        <a class="docs-link" href="/docs" target="_blank" rel="noopener">
+          <span>API Docs</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7M7 7h10v10"/>
+          </svg>
+        </a>
+      </div>
+    </header>
+
+    <!-- Collapsible Auth Drawer -->
+    <section class="auth-drawer" id="authDrawer" aria-label="Renderer authentication" hidden>
+      <div class="auth-drawer-inner">
+        <div class="auth-copy">
+          <h2>Engine Connection</h2>
+          <p id="authHint">Authenticate with your Render API key. Credentials stay in tab memory only and are never saved to browser storage.</p>
+        </div>
+        <div class="auth-controls">
+          <label class="sr-only" for="apiKeyInput">Private API key</label>
+          <div class="key-input-group">
+            <input id="apiKeyInput" type="password" placeholder="Paste your API_KEY" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-ghost btn-sm" id="toggleKeyBtn" aria-label="Toggle API key visibility">Show</button>
+          </div>
+          <button type="button" class="btn btn-primary" id="connectBtn">Connect</button>
+          <button type="button" class="btn btn-ghost" id="disconnectBtn" hidden>Disconnect</button>
+        </div>
+        <div class="inline-feedback" id="authMessage" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Main Studio Workspace -->
+    <main class="workspace">
+      <!-- Left / Top Hero Column: Video Monitor + Render Output -->
+      <div class="stage-column">
+        <section class="surface stage-panel" aria-labelledby="stageHeading">
+          <div class="panel-header">
+            <div class="stage-title-group">
+              <h1 id="stageHeading" class="sr-only">REELHOUSE Render Studio</h1>
+              <div class="segmented" role="tablist" aria-label="Video preview source">
+                <button type="button" id="sourceTab" class="seg-btn active" role="tab" aria-selected="true">Original</button>
+                <button type="button" id="outputTab" class="seg-btn" role="tab" aria-selected="false" disabled>Rendered</button>
+              </div>
+              <span class="timecode" id="timecodeReadout" title="Current playhead / duration">00:00.0 / 00:00.0</span>
+            </div>
+
+            <div class="stage-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="replaceFileBtn" hidden>Replace</button>
+              <button type="button" class="btn btn-ghost btn-sm btn-danger-text" id="removeFileBtn" hidden>Remove</button>
+            </div>
+          </div>
+
+          <input id="fileInput" type="file" accept=".mp4,.mov,video/mp4,video/quicktime" hidden>
+
+          <!-- Adaptive Video Viewport / Dropzone -->
+          <div class="viewport" id="viewport" data-orientation="landscape">
+            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload MP4 or MOV video">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5"/>
+                  <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+                </svg>
+              </div>
+              <p class="dropzone-title">Drop source video here</p>
+              <p class="dropzone-sub">MP4 or MOV &middot; H.264 / AAC export</p>
+              <span class="btn btn-secondary btn-sm dropzone-cta">Browse files</span>
+            </div>
+
+            <video id="sourceVideo" controls playsinline preload="metadata" hidden></video>
+            <video id="outputVideo" controls playsinline preload="metadata" hidden></video>
+          </div>
+
+          <!-- Visual Operation Timeline Strip -->
+          <div class="timeline-wrap" id="timelineWrap" hidden>
+            <div class="timeline-bar" id="timelineBar" role="slider" tabindex="0" aria-label="Seek video timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="timeline-markers" id="timelineMarkers"></div>
+              <div class="timeline-playhead" id="timelinePlayhead"></div>
+            </div>
+            <div class="timeline-legend">
+              <span id="fileMetaPrimary" class="meta-primary">—</span>
+              <span id="fileMetaSpecs" class="meta-specs">—</span>
+            </div>
+          </div>
+
+          <div class="inline-feedback error" id="fileError" role="alert"></div>
+        </section>
+
+        <!-- Render Output & Job Status Panel -->
+        <section class="surface output-panel" aria-labelledby="outputHeading">
+          <div class="panel-header">
+            <div class="panel-title-wrap">
+              <h2 id="outputHeading">Render Output</h2>
+              <span class="mono-tag" id="jobIdLabel">No active job</span>
+            </div>
+            <div class="output-status-wrap">
+              <span class="elapsed-timer" id="elapsedTimer" hidden>00:00</span>
+              <span class="state-badge" id="jobStateBadge" data-state="idle">Ready</span>
+            </div>
+          </div>
+
+          <!-- Multi-Stage Stepper -->
+          <ol class="stepper" id="stepper" aria-label="Render stages">
+            <li class="step" data-step="upload"><span class="step-dot"></span><span>Upload</span></li>
+            <li class="step" data-step="queued"><span class="step-dot"></span><span>Queue</span></li>
+            <li class="step" data-step="rendering"><span class="step-dot"></span><span>Render</span></li>
+            <li class="step" data-step="completed"><span class="step-dot"></span><span>Ready</span></li>
+          </ol>
+
+          <div class="progress-meta">
+            <span class="progress-msg" id="jobMessage">Load a video and configure edits to export.</span>
+            <span class="progress-pct" id="progressPercent">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-label="Render progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
+            <div class="progress-fill" id="progressBar"></div>
+          </div>
+
+          <div class="inline-feedback error" id="jobError" role="alert"></div>
+
+          <div class="output-actions">
+            <button type="button" class="btn btn-primary" id="downloadBtn" disabled>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/>
+              </svg>
+              <span>Download MP4</span>
+            </button>
+            <button type="button" class="btn btn-secondary" id="cancelUploadBtn" hidden>Cancel upload</button>
+            <button type="button" class="btn btn-secondary" id="refreshBtn" disabled>Refresh status</button>
+          </div>
+
+          <details class="resume-disclosure">
+            <summary>Resume an existing job ID</summary>
+            <div class="resume-row">
+              <label class="sr-only" for="existingIdInput">Existing job ID</label>
+              <input id="existingIdInput" type="text" placeholder="rj_a1b2c3d4" spellcheck="false" autocomplete="off">
+              <button type="button" class="btn btn-secondary btn-sm" id="loadJobBtn" disabled>Load job</button>
+            </div>
+            <p class="helper-note">Rendered files are stored temporarily on the server. Download your MP4 before restart or TTL expiry.</p>
+          </details>
+        </section>
+      </div>
+
+      <!-- Right / Bottom Inspector Column: Edit Pipeline -->
+      <aside class="inspector-column" aria-labelledby="pipelineHeading">
+        <section class="surface pipeline-panel">
+          <div class="panel-header">
+            <div class="panel-title-wrap">
+              <h2 id="pipelineHeading">Edit Pipeline</h2>
+              <span class="mono-tag" id="opCount">0 / 20</span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="clearOpsBtn" hidden>Clear all</button>
+          </div>
+
+          <!-- Quick Presets -->
+          <div class="preset-bar">
+            <span class="preset-label">Quick start</span>
+            <div class="preset-chips">
+              <button type="button" class="chip-btn" data-preset="vertical-hook">9:16 + Hook</button>
+              <button type="button" class="chip-btn" data-preset="trim-intro">Trim Intro</button>
+              <button type="button" class="chip-btn" data-preset="caption-reel">9:16 + Captions</button>
+            </div>
+          </div>
+
+          <!-- Add Operation Toolbar -->
+          <div class="op-toolbar" id="opButtons" role="group" aria-label="Add editing operation">
+            <button type="button" class="op-add-btn" data-add="reframe">
+              <span class="op-dot op-tone-reframe" aria-hidden="true"></span>
+              <span>9:16 Reframe</span>
+            </button>
+            <button type="button" class="op-add-btn" data-add="cut_range">
+              <span class="op-dot op-tone-cut" aria-hidden="true"></span>
+              <span>Cut Range</span>
+            </button>
+            <button type="button" class="op-add-btn" data-add="shorten_segment">
+              <span class="op-dot op-tone-shorten" aria-hidden="true"></span>
+              <span>Intro / Outro</span>
+            </button>
+            <button type="button" class="op-add-btn" data-add="overlay_text">
+              <span class="op-dot op-tone-overlay" aria-hidden="true"></span>
+              <span>Text Overlay</span>
+            </button>
+            <button type="button" class="op-add-btn" data-add="captions">
+              <span class="op-dot op-tone-captions" aria-hidden="true"></span>
+              <span>Captions</span>
+            </button>
+          </div>
+
+          <p class="pipeline-hint">Operations execute top-to-bottom. Each step sees the timeline produced by the previous step.</p>
+
+          <!-- Operations List -->
+          <div class="ops-list" id="opsList"></div>
+
+          <div class="ops-empty" id="opsEmpty">
+            <p>No operations added yet</p>
+            <span>Choose an operation above or pick a quick-start preset to build your render pipeline.</span>
+          </div>
+
+          <details class="json-disclosure">
+            <summary>Inspect instructions JSON</summary>
+            <pre id="jsonPreview"></pre>
+          </details>
+
+          <div class="inline-feedback error" id="formError" role="alert"></div>
+
+          <!-- Primary Render CTA -->
+          <div class="render-footer">
+            <p class="readiness-hint" id="readinessHint">Checking engine connection…</p>
+            <button type="button" class="btn btn-primary btn-lg btn-block" id="renderBtn" disabled>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6.5 4.8a1 1 0 0 1 1.52-.85l11.2 7.2a1 1 0 0 1 0 1.7l-11.2 7.2A1 1 0 0 1 6.5 19.2V4.8Z"/>
+              </svg>
+              <span id="renderBtnLabel">Render Video</span>
+            </button>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Subtle Studio Footer -->
+    <footer class="studio-footer">
+      <details class="notes-disclosure">
+        <summary>Rendering notes &amp; engine limits</summary>
+        <div class="notes-body">
+          <p>Vertical reframing exports at <strong>1080 &times; 1920</strong> (H.264 CRF 20 + AAC 160 kbps). Longer chains re-encode sequentially per step.</p>
+          <p>Captions are entered manually. Automatic speech-to-text transcription is not enabled on this render engine.</p>
+        </div>
+      </details>
+      <div class="footer-meta">
+        <span>REELHOUSE Render Engine 1.0</span>
+        <a href="/docs" target="_blank" rel="noopener">OpenAPI Docs ↗</a>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

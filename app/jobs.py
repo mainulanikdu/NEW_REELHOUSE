@@ -27,7 +27,8 @@ class JobStore:
         self.s = settings
         self.root = settings.data_dir / "jobs"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self._last_cleanup = 0.0
 
     def new_id(self) -> str:
         return "rj_" + uuid.uuid4().hex[:8]
@@ -43,10 +44,11 @@ class JobStore:
             return None
 
     def save(self, jid: str, data: dict) -> None:
-        f = self.dir(jid) / "job.json"
-        tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, f)
+        with self.lock:
+            f = self.dir(jid) / "job.json"
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data))
+            os.replace(tmp, f)
 
     def update(self, jid: str, **fields) -> None:
         with self.lock:
@@ -55,14 +57,42 @@ class JobStore:
             self.save(jid, d)
 
     def recover_and_cleanup(self) -> None:
-        for d in self.root.iterdir():
+        now = time.time()
+        ttl_s = self.s.job_ttl_hours * 3600
+        for d in list(self.root.iterdir()):
+            if not d.is_dir():
+                continue
             job = self.get(d.name)
             if job is None:
+                shutil.rmtree(d, ignore_errors=True)
                 continue
             if job["status"] in ("queued", "rendering"):
                 job.update(status="failed", error="Service restarted before this job finished. Submit it again.", finished_at=now_iso())
                 self.save(d.name, job)
-            elif time.time() - d.stat().st_mtime > self.s.job_ttl_hours * 3600:
+            elif now - d.stat().st_mtime > ttl_s:
+                shutil.rmtree(d, ignore_errors=True)
+        self._last_cleanup = now
+
+    def cleanup_expired(self, min_interval_s: float = 600.0) -> None:
+        now = time.time()
+        if now - self._last_cleanup < min_interval_s:
+            return
+        self._last_cleanup = now
+        ttl_s = self.s.job_ttl_hours * 3600
+        orphan_grace_s = max(3600.0, ttl_s)
+        for d in list(self.root.iterdir()):
+            if not d.is_dir():
+                continue
+            try:
+                age = now - d.stat().st_mtime
+            except OSError:
+                continue
+            job = self.get(d.name)
+            if job is None:
+                if age > orphan_grace_s:
+                    shutil.rmtree(d, ignore_errors=True)
+                continue
+            if job["status"] not in ("queued", "rendering") and age > ttl_s:
                 shutil.rmtree(d, ignore_errors=True)
 
 
@@ -73,6 +103,9 @@ class Worker:
 
     def submit(self, jid: str, ins: Instructions, src: Path) -> None:
         self.pool.submit(self._run, jid, ins, src)
+
+    def shutdown(self) -> None:
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
     def _run(self, jid: str, ins: Instructions, src: Path) -> None:
         st, last = self.store, [-1]
@@ -91,12 +124,17 @@ class Worker:
                 for chunk in iter(lambda: fh.read(1 << 20), b""):
                     h.update(chunk)
             info = probe(out)
+            src.unlink(missing_ok=True)
             st.update(jid, status="completed", progress=100, error=None, duration_s=round(info["duration"], 3),
                       output_sha256=h.hexdigest(), finished_at=now_iso())
             log.info("job %s completed (%.2fs)", jid, info["duration"])
         except MediaError as e:
             log.warning("job %s failed: %s", jid, e)
+            src.unlink(missing_ok=True)
             st.update(jid, status="failed", error=str(e), finished_at=now_iso())
         except Exception as e:  # unexpected
             log.exception("job %s crashed", jid)
+            src.unlink(missing_ok=True)
             st.update(jid, status="failed", error=f"Internal error: {type(e).__name__}: {e}", finished_at=now_iso())
+        finally:
+            st.cleanup_expired()
