@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: reelhouse-render-studio
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: REELHOUSE_ALLOW_NO_AUTH
+        value: "1"
+      - key: DATA_DIR
+        value: /tmp/reelhouse-data
+      - key: WORKERS
+        value: "1"
+      - key: JOB_TTL_HOURS
+        value: "12"
+      # To require Bearer authentication in production, remove REELHOUSE_ALLOW_NO_AUTH
+      # and uncomment API_KEY below (Render will auto-generate a secure secret):
+      # - key: API_KEY
+      #   generateValue: true
