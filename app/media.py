@@ -61,17 +61,38 @@ def probe(path: Path) -> dict:
     return {"duration": dur, "width": w, "height": h, "has_audio": any(s.get("codec_type") == "audio" for s in streams)}
 
 
-def run_ffmpeg(args, expected: float, on_progress: Callable[[float], None], timeout: int, cwd: Optional[Path] = None) -> None:
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", *map(str, args)]
+def run_ffmpeg(
+    args,
+    expected: float,
+    on_progress: Callable[[float], None],
+    timeout: int,
+    cwd: Optional[Path] = None,
+    threads: int = 1,
+) -> None:
+    t = str(max(1, threads))
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostdin", "-y",
+        "-threads", t, "-filter_threads", "1", "-filter_complex_threads", "1",
+        "-progress", "pipe:1", "-nostats",
+        *map(str, args),
+    ]
     err = tempfile.TemporaryFile()
     p: Optional[subprocess.Popen] = None
     timer: Optional[threading.Timer] = None
+    timed_out = threading.Event()
     try:
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, cwd=str(cwd) if cwd else None)
         except OSError as e:
             raise MediaError(f"ffmpeg could not start: {e}")
-        timer = threading.Timer(timeout, p.kill)
+
+        def _kill_on_timeout() -> None:
+            timed_out.set()
+            if p is not None and p.poll() is None:
+                p.kill()
+
+        timer = threading.Timer(timeout, _kill_on_timeout)
+        timer.daemon = True
         timer.start()
         if p.stdout is not None:
             for line in p.stdout:
@@ -85,28 +106,41 @@ def run_ffmpeg(args, expected: float, on_progress: Callable[[float], None], time
         p.wait()
         if p.returncode != 0:
             err.seek(0)
-            tail = err.read().decode(errors="replace")[-700:].strip()
+            tail = err.read().decode(errors="replace")[-1200:].strip()
+            if timed_out.is_set():
+                suffix = f" ({tail[-300:]})" if tail else ""
+                raise MediaError(f"ffmpeg timed out after {timeout}s{suffix}")
+            if p.returncode == -9:
+                suffix = f": {tail[-300:]}" if tail else ""
+                raise MediaError(f"ffmpeg was killed by the OS (SIGKILL — likely out of memory){suffix}")
             if p.returncode < 0:
-                raise MediaError(f"ffmpeg was stopped (timeout {timeout}s or killed)")
-            raise MediaError("ffmpeg failed: " + tail)
+                suffix = f": {tail[-300:]}" if tail else ""
+                raise MediaError(f"ffmpeg was terminated by signal {-p.returncode}{suffix}")
+            raise MediaError(f"ffmpeg failed (exit {p.returncode}): {tail or 'unknown error'}")
     finally:
         if timer is not None:
             timer.cancel()
-        if p is not None and p.poll() is None:
-            p.kill()
-            p.wait()
+        if p is not None:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if p.stdout is not None:
+                p.stdout.close()
         err.close()
 
 
-def detect_scenes(path: Path, threshold: float, timeout: int) -> list:
+def detect_scenes(path: Path, threshold: float, timeout: int, threads: int = 1) -> list:
+    t = str(max(1, threads))
     try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-an", "-vf",
-                            f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"],
-                           capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostdin", "-threads", t, "-filter_threads", "1",
+             "-i", str(path), "-an", "-vf", f"select='gt(scene,{threshold})',showinfo", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=timeout,
+        )
     except subprocess.TimeoutExpired:
         raise MediaError(f"Scene detection timed out after {timeout}s")
     except (OSError, subprocess.SubprocessError) as e:
         raise MediaError(f"Scene detection could not run: {e}")
     if r.returncode != 0:
-        raise MediaError("Scene detection failed: " + r.stderr.strip()[-300:])
+        raise MediaError(f"Scene detection failed (exit {r.returncode}): " + r.stderr.strip()[-500:])
     return [float(x) for x in re.findall(r"pts_time:([0-9.]+)", r.stderr)]

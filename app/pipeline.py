@@ -8,17 +8,52 @@ from .config import Settings
 from .media import MediaError, detect_scenes, probe, run_ffmpeg
 from .schemas import CutRange, Instructions, OverlayText, Reframe, ShortenSegment
 
-ENC = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-       "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+FALLBACK_FONTS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+)
 t3 = lambda x: f"{x:.3f}"
+
+
+def build_enc_args(settings: Settings) -> List[str]:
+    return [
+        "-c:v", "libx264",
+        "-preset", settings.ffmpeg_preset,
+        "-crf", str(settings.ffmpeg_crf),
+        "-threads", str(settings.ffmpeg_threads),
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-max_muxing_queue_size", "1024",
+        "-movflags", "+faststart",
+    ]
+
+
+def resolve_font_path(preferred: str) -> str:
+    candidates = [preferred, *FALLBACK_FONTS] if preferred else list(FALLBACK_FONTS)
+    seen = set()
+    for path in candidates:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        if re.fullmatch(r"[\w./-]+", path) and Path(path).is_file():
+            return path
+    raise MediaError(
+        f"Caption font not found (tried {preferred!r} and system DejaVu/Liberation fallbacks). "
+        "Install fonts-dejavu-core or set FONT_PATH."
+    )
 
 
 class Step:
     def __init__(self, settings: Settings, cb: Callable[[float], None], cwd: Path):
         self.s, self.cb, self.cwd = settings, cb, cwd
+        self.enc = build_enc_args(settings)
 
     def run(self, args, expected: float) -> None:
-        run_ffmpeg(args, expected, self.cb, self.s.ffmpeg_timeout_s, cwd=self.cwd)
+        run_ffmpeg(args, expected, self.cb, self.s.ffmpeg_timeout_s, cwd=self.cwd, threads=self.s.ffmpeg_threads)
 
 
 def _remove_range(step: Step, src: Path, dst: Path, a: float, b: float, info: dict) -> None:
@@ -45,7 +80,7 @@ def _remove_range(step: Step, src: Path, dst: Path, a: float, b: float, info: di
         parts.append(f"{ins}concat=n={len(keeps)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else ""))
         vl, al = "[v]", "[a]"
     maps = ["-map", vl] + (["-map", al] if audio else [])
-    step.run(["-i", src, "-filter_complex", ";".join(parts), *maps, *ENC, dst], sum(e - s for s, e in keeps))
+    step.run(["-i", src, "-filter_complex", ";".join(parts), *maps, *step.enc, dst], sum(e - s for s, e in keeps))
 
 
 def _shorten(step: Step, op: ShortenSegment, src: Path, dst: Path, info: dict) -> None:
@@ -54,7 +89,7 @@ def _shorten(step: Step, op: ShortenSegment, src: Path, dst: Path, info: dict) -
     if op.segment == "intro":
         end = op.segment_end_s
         if end is None:
-            scenes = [t for t in detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s) if t >= 0.2]
+            scenes = [t for t in detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s, step.s.ffmpeg_threads) if t >= 0.2]
             if not scenes:
                 raise MediaError("Could not detect where the intro ends (no scene change found). Provide segment_end_s.")
             end = scenes[0]
@@ -65,7 +100,7 @@ def _shorten(step: Step, op: ShortenSegment, src: Path, dst: Path, info: dict) -
     else:
         start = op.segment_start_s
         if start is None:
-            scenes = [t for t in detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s) if 0.2 <= t <= total - 0.2]
+            scenes = [t for t in detect_scenes(src, op.scene_threshold, step.s.ffmpeg_timeout_s, step.s.ffmpeg_threads) if 0.2 <= t <= total - 0.2]
             if not scenes:
                 raise MediaError("Could not detect where the outro starts (no scene change found). Provide segment_start_s.")
             start = scenes[-1]
@@ -83,7 +118,7 @@ def _reframe(step: Step, op: Reframe, src: Path, dst: Path, info: dict) -> None:
     else:
         vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
     maps = ["-map", "0:v:0"] + (["-map", "0:a:0"] if info["has_audio"] else [])
-    step.run(["-i", src, "-vf", vf, *maps, *ENC, dst], info["duration"])
+    step.run(["-i", src, "-vf", vf, *maps, *step.enc, dst], info["duration"])
 
 
 def _drawtext(textfile: str, start: float, end: float, style: str, h: int, font: str) -> str:
@@ -96,9 +131,7 @@ def _drawtext(textfile: str, start: float, end: float, style: str, h: int, font:
 
 
 def _captions(step: Step, op, src: Path, dst: Path, info: dict, idx: int) -> None:
-    font = step.s.font_path
-    if not re.fullmatch(r"[\w./-]+", font) or not Path(font).is_file():
-        raise MediaError(f"Caption font not found or has unsupported characters in its path: {font}. Set FONT_PATH.")
+    font = resolve_font_path(step.s.font_path)
     if isinstance(op, OverlayText):
         items = [(op.text, op.at, op.at + op.duration)]
     else:
@@ -113,7 +146,7 @@ def _captions(step: Step, op, src: Path, dst: Path, info: dict, idx: int) -> Non
         (step.cwd / name).write_text("\n".join(lines), encoding="utf-8")
         filters.append(_drawtext(name, s, e, op.style, info["height"], font))
     maps = ["-map", "0:v:0"] + (["-map", "0:a:0"] if info["has_audio"] else [])
-    step.run(["-i", src, "-vf", ",".join(filters), *maps, *ENC, dst], info["duration"])
+    step.run(["-i", src, "-vf", ",".join(filters), *maps, *step.enc, dst], info["duration"])
 
 
 def render(src: Path, job_dir: Path, ins: Instructions, settings: Settings, progress: Callable[[float], None]) -> Path:

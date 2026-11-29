@@ -27,6 +27,9 @@ def _env_float(name: str, default: float) -> float:
         raise ValueError(f"Environment variable {name} must be a number, got {raw!r}") from exc
 
 
+VALID_PRESETS = {"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"}
+
+
 class Settings:
     """All configuration comes from environment variables (see .env.example)."""
 
@@ -39,7 +42,11 @@ class Settings:
         self.max_upload_mb = max(0, _env_int("MAX_UPLOAD_MB", 500))
         self.max_duration_s = max(1.0, _env_float("MAX_DURATION_S", 600.0))
         self.workers = max(1, _env_int("WORKERS", 1))
-        self.ffmpeg_timeout_s = max(1, _env_int("FFMPEG_TIMEOUT_S", 1800))
+        self.ffmpeg_timeout_s = max(1, _env_int("FFMPEG_TIMEOUT_S", 300))
+        preset = os.getenv("FFMPEG_PRESET", "").strip().lower() or "ultrafast"
+        self.ffmpeg_preset = preset if preset in VALID_PRESETS else "ultrafast"
+        self.ffmpeg_threads = min(4, max(1, _env_int("FFMPEG_THREADS", 1)))
+        self.ffmpeg_crf = min(35, max(14, _env_int("FFMPEG_CRF", 23)))
         self.job_ttl_hours = max(0.0, _env_float("JOB_TTL_HOURS", 72.0))
         self.font_path = os.getenv("FONT_PATH", "").strip() or "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
         self.public_base_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")

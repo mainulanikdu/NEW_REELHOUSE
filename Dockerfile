@@ -3,8 +3,12 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    MALLOC_ARENA_MAX=2 \
     PORT=8000 \
-    DATA_DIR=/tmp/reelhouse-data
+    DATA_DIR=/tmp/reelhouse-data \
+    FFMPEG_PRESET=ultrafast \
+    FFMPEG_THREADS=1 \
+    FFMPEG_TIMEOUT_S=300
 
 # Install FFmpeg and DejaVu fonts required by drawtext overlays/captions
 RUN apt-get update && \

@@ -242,3 +242,34 @@ def test_studio_ui_and_no_auth_mode_and_blank_env(tmp_path, monkeypatch):
         assert css.status_code == 200 and "text/css" in css.headers["content-type"]
         assert js.status_code == 200 and "javascript" in js.headers["content-type"]
 
+
+def test_low_ram_enc_defaults_and_font_fallback(tmp_path, monkeypatch, samples):
+    from app.config import Settings
+    from app.pipeline import build_enc_args
+
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FONT_PATH", "/nonexistent/does-not-exist.ttf")
+    s = Settings()
+    enc = build_enc_args(s)
+    assert enc[enc.index("-preset") + 1] == "ultrafast"
+    assert enc[enc.index("-threads") + 1] == "1"
+
+    with TestClient(create_app()) as c:
+        j, _ = render_ok(c, samples / "sample.mp4", ins({"op": "overlay_text", "text": "Fallback font works", "at": 0, "duration": 2}))
+        assert j["status"] == "completed"
+
+
+def test_ffmpeg_timeout_and_exact_error_capture():
+    from app.media import MediaError, run_ffmpeg
+
+    with pytest.raises(MediaError) as exc_fail:
+        run_ffmpeg(["-i", "/nonexistent/no_such_video.mp4", "-f", "null", "-"], 1.0, lambda _: None, timeout=15)
+    assert "ffmpeg failed (exit" in str(exc_fail.value)
+    assert "no_such_video.mp4" in str(exc_fail.value)
+
+    with pytest.raises(MediaError) as exc_timeout:
+        run_ffmpeg(["-re", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=10:r=5", "-f", "null", "-"], 10.0, lambda _: None, timeout=1)
+    assert "timed out after 1s" in str(exc_timeout.value)
+
+

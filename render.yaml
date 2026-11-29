@@ -13,6 +13,14 @@ services:
         value: /tmp/reelhouse-data
       - key: WORKERS
         value: "1"
+      - key: FFMPEG_PRESET
+        value: ultrafast
+      - key: FFMPEG_THREADS
+        value: "1"
+      - key: FFMPEG_TIMEOUT_S
+        value: "300"
+      - key: FONT_PATH
+        value: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
       - key: JOB_TTL_HOURS
         value: "12"
       # To require Bearer authentication in production, remove REELHOUSE_ALLOW_NO_AUTH
