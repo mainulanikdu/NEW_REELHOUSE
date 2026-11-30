@@ -68,10 +68,14 @@
   };
 
   const state = {
+    authMode: 'none', // 'supabase' | 'api_key' | 'none'
+    authTab: 'login', // 'login' | 'signup'
+    user: null,
     token: '',
     connected: false,
-    authRequired: true,
+    authRequired: false,
     ffmpegVersion: '',
+    maxUploadMb: 500,
     videoFile: null,
     sourceURL: '',
     sourceDuration: 0,
@@ -94,12 +98,33 @@
     fieldSeq: 0,
   };
 
-  // --- Utilities ---
+  // --- Utilities & Toasts ---
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function showToast(message, type = 'info', durationMs = 3600) {
+    const stack = $('toastStack');
+    if (!stack || !message) return;
+    const toast = el('div', `toast ${type}`);
+    const body = el('div', 'toast-body');
+    body.append(el('span', 'toast-dot'), el('span', '', message));
+    const closeBtn = el('button', 'toast-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Dismiss notification');
+    const dismiss = () => toast.remove();
+    closeBtn.addEventListener('click', dismiss);
+    toast.append(body, closeBtn);
+    stack.append(toast);
+    if (stack.children.length > 4) {
+      stack.firstElementChild.remove();
+    }
+    if (durationMs > 0) {
+      setTimeout(dismiss, durationMs);
+    }
   }
 
   function formatTime(sec) {
@@ -164,13 +189,21 @@
     if (state.token) {
       headers.Authorization = `Bearer ${state.token}`;
     }
-    const res = await fetch(path, { ...opts, headers, cache: 'no-store' });
+    const res = await fetch(path, {
+      ...opts,
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
     if (!res.ok) {
       let data;
       try {
         data = await res.json();
       } catch {
         // non-JSON response
+      }
+      if (res.status === 401 && state.authMode === 'supabase' && state.user && !path.startsWith('/auth/')) {
+        handleSessionExpired();
       }
       const err = new Error(parseApiError(data, res.status));
       err.status = res.status;
@@ -179,8 +212,13 @@
     return res;
   }
 
-  // --- Connection & Auth Drawer ---
+  // --- Auth & Workspace Visibility ---
   function setAuthDrawer(open) {
+    if (state.authMode === 'supabase') {
+      $('authDrawer').hidden = true;
+      $('connToggle').setAttribute('aria-expanded', 'false');
+      return;
+    }
     $('authDrawer').hidden = !open;
     $('connToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open && !state.connected) {
@@ -196,8 +234,101 @@
     const msgEl = $('authMessage');
     msgEl.textContent = message;
     msgEl.className = 'inline-feedback ' + (ok ? 'success' : isError ? 'error' : '');
-    $('disconnectBtn').hidden = !(ok && state.authRequired);
+    $('disconnectBtn').hidden = !(ok && state.authMode === 'api_key');
+    $('connChevron').hidden = state.authMode === 'supabase';
     syncControls();
+  }
+
+  function setAuthTab(tab) {
+    state.authTab = tab;
+    const isSignup = tab === 'signup';
+    $('tabLogin').classList.toggle('active', !isSignup);
+    $('tabLogin').setAttribute('aria-selected', !isSignup ? 'true' : 'false');
+    $('tabSignup').classList.toggle('active', isSignup);
+    $('tabSignup').setAttribute('aria-selected', isSignup ? 'true' : 'false');
+    $('authGateTitle').textContent = isSignup ? 'Create your studio account' : 'Welcome to REELHOUSE';
+    $('authGateSubtitle').textContent = isSignup
+      ? 'Start rendering 9:16 reels, trims, and captions for free.'
+      : 'Sign in to access your cloud video rendering workspace.';
+    $('authPasswordInput').autocomplete = isSignup ? 'new-password' : 'current-password';
+    $('authPasswordInput').placeholder = isSignup ? 'Choose a strong password (8+ chars)' : 'Enter your password';
+    $('authPasswordHint').hidden = !isSignup;
+    $('authSubmitLabel').textContent = isSignup ? 'Create account' : 'Sign in';
+    $('authFormError').textContent = '';
+    $('authFormSuccess').textContent = '';
+  }
+
+  function applyAuthenticatedWorkspace(user) {
+    state.user = user;
+    $('bootState').hidden = true;
+    $('authGate').hidden = true;
+    $('workspaceMain').hidden = false;
+
+    const shortVer = (state.ffmpegVersion || '').split('-')[0];
+    if (state.authMode === 'supabase' && user) {
+      $('userPill').hidden = false;
+      $('userEmail').textContent = user.email || 'Account';
+      $('userAvatar').textContent = (user.email || 'U').charAt(0).toUpperCase();
+      updateConnectionUI(true, shortVer ? `FFmpeg ${shortVer}` : 'Engine Ready');
+    } else {
+      $('userPill').hidden = true;
+    }
+    fetchRecentJobs();
+  }
+
+  function showSupabaseAuthGate() {
+    state.user = null;
+    state.connected = false;
+    $('bootState').hidden = true;
+    $('workspaceMain').hidden = true;
+    $('authDrawer').hidden = true;
+    $('userPill').hidden = true;
+    $('authGate').hidden = false;
+    updateConnectionUI(false, 'Sign in required', '', false);
+    setTimeout(() => $('authEmailInput').focus(), 20);
+  }
+
+  function handleSessionExpired() {
+    stopPolling();
+    stopElapsedTimer();
+    state.busy = false;
+    showSupabaseAuthGate();
+    showToast('Your session expired. Please sign in again.', 'error');
+  }
+
+  async function bootstrapApp() {
+    try {
+      const cfgRes = await fetch('/auth/config', { cache: 'no-store' });
+      const cfg = await cfgRes.json();
+      state.authMode = cfg.auth_mode || 'none';
+      state.authRequired = Boolean(cfg.auth_required);
+      state.ffmpegVersion = cfg.ffmpeg || '';
+      if (cfg.max_upload_mb) {
+        state.maxUploadMb = cfg.max_upload_mb;
+        $('dropzoneSub').textContent = `MP4 or MOV · Up to ${cfg.max_upload_mb} MB · H.264 / AAC`;
+      }
+
+      if (state.authMode === 'supabase') {
+        const meRes = await fetch('/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+        const me = await meRes.json();
+        if (me.authenticated && me.user) {
+          applyAuthenticatedWorkspace(me.user);
+        } else {
+          showSupabaseAuthGate();
+        }
+        return;
+      }
+
+      $('bootState').hidden = true;
+      $('authGate').hidden = true;
+      $('workspaceMain').hidden = false;
+      await probeEngine(false);
+    } catch (err) {
+      $('bootState').hidden = true;
+      $('workspaceMain').hidden = false;
+      updateConnectionUI(false, 'Engine offline', err.message, true);
+      showToast('Could not connect to REELHOUSE server.', 'error');
+    }
   }
 
   async function probeEngine(manual = false) {
@@ -237,6 +368,8 @@
 
       updateConnectionUI(true, chipLabel, detailMsg, false);
       setAuthDrawer(false);
+      if (manual) showToast('Connected to render engine.', 'success');
+      fetchRecentJobs();
     } catch (err) {
       state.token = '';
       if (!manual && err.status === 401) {
@@ -245,11 +378,135 @@
         setAuthDrawer(true);
       } else {
         updateConnectionUI(false, 'Not connected', err.message, true);
-        if (manual) setAuthDrawer(true);
+        if (manual) {
+          setAuthDrawer(true);
+          showToast(err.message, 'error');
+        }
       }
     } finally {
       $('connectBtn').disabled = false;
     }
+  }
+
+  async function submitSupabaseAuth(e) {
+    e.preventDefault();
+    $('authFormError').textContent = '';
+    $('authFormSuccess').textContent = '';
+
+    const email = $('authEmailInput').value.trim();
+    const password = $('authPasswordInput').value;
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      $('authFormError').textContent = 'Enter a valid email address.';
+      return;
+    }
+    if (state.authTab === 'signup' && password.length < 8) {
+      $('authFormError').textContent = 'Password must be at least 8 characters.';
+      return;
+    }
+    if (!password) {
+      $('authFormError').textContent = 'Enter your password.';
+      return;
+    }
+
+    const btn = $('authSubmitBtn');
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+
+    try {
+      const endpoint = state.authTab === 'signup' ? '/auth/signup' : '/auth/login';
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+
+      if (data.authenticated && data.user) {
+        $('authPasswordInput').value = '';
+        applyAuthenticatedWorkspace(data.user);
+        showToast(
+          state.authTab === 'signup'
+            ? `Account created! Welcome, ${data.user.email}.`
+            : `Signed in as ${data.user.email}.`,
+          'success'
+        );
+      } else if (data.needs_email_confirmation) {
+        $('authPasswordInput').value = '';
+        $('authFormSuccess').textContent =
+          'Account created! Check your email inbox for a confirmation link, then sign in.';
+        showToast('Check your email to verify your account.', 'info', 5000);
+        setAuthTab('login');
+        $('authFormSuccess').textContent =
+          'Account created! Check your email inbox for a confirmation link, then sign in.';
+      }
+    } catch (err) {
+      $('authFormError').textContent = err.message;
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' });
+    } catch {
+      // clear locally regardless
+    }
+    if (state.activeXhr) state.activeXhr.abort();
+    stopPolling();
+    stopElapsedTimer();
+    state.busy = false;
+    clearOutput();
+    state.jobId = '';
+    state.jobStatus = '';
+    $('jobIdLabel').textContent = 'No active job';
+    $('recentJobsList').replaceChildren();
+    setProgress('idle', 0, 'Load a video and configure edits to export.', false);
+    showSupabaseAuthGate();
+    showToast('Signed out.', 'info');
+  }
+
+  // --- Recent Renders History ---
+  async function fetchRecentJobs() {
+    if (!state.connected) return;
+    try {
+      const res = await apiFetch('/v1/render-jobs');
+      const data = await res.json();
+      renderRecentJobs(data.jobs || []);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  function renderRecentJobs(jobs) {
+    const list = $('recentJobsList');
+    list.replaceChildren();
+    if (!jobs.length) return;
+
+    jobs.slice(0, 6).forEach((job) => {
+      const row = el('div', 'recent-job-item');
+      const meta = el('div', 'recent-job-meta');
+      meta.append(
+        el('span', 'recent-job-id', job.job_id),
+        el('span', 'state-badge', job.status)
+      );
+      meta.lastElementChild.dataset.state = job.status;
+      if (job.duration_s) {
+        meta.append(el('span', 'recent-job-dur', `${Number(job.duration_s).toFixed(1)}s`));
+      }
+
+      const loadBtn = el('button', 'btn btn-ghost btn-xs', 'Load');
+      loadBtn.type = 'button';
+      loadBtn.disabled = state.busy;
+      loadBtn.addEventListener('click', () => {
+        $('existingIdInput').value = job.job_id;
+        loadExistingJob();
+      });
+
+      row.append(meta, loadBtn);
+      list.append(row);
+    });
   }
 
   // --- Preview, Orientation & Timeline ---
@@ -367,6 +624,13 @@
     if (!file) return;
     if (!/\.(mp4|mov)$/i.test(file.name)) {
       $('fileError').textContent = 'Unsupported format. Please select an MP4 or MOV video.';
+      showToast('Unsupported video format. Choose MP4 or MOV.', 'error');
+      return;
+    }
+    if (state.maxUploadMb > 0 && file.size > state.maxUploadMb * 1048576) {
+      const msg = `File is ${formatBytes(file.size)}; maximum upload size is ${state.maxUploadMb} MB.`;
+      $('fileError').textContent = msg;
+      showToast(msg, 'error');
       return;
     }
     if (state.sourceURL) URL.revokeObjectURL(state.sourceURL);
@@ -380,6 +644,7 @@
     showPreview('source');
     renderOps();
     syncControls();
+    showToast(`Loaded ${file.name} (${formatBytes(file.size)})`, 'info', 2600);
   }
 
   function clearSourceFile() {
@@ -773,7 +1038,6 @@
   }
 
   function updateStepper(phase) {
-    const order = ['upload', 'queued', 'rendering', 'completed'];
     const phaseMap = {
       idle: -1,
       uploading: 0,
@@ -819,7 +1083,9 @@
 
   function syncControls() {
     const canRender = state.connected && Boolean(state.videoFile) && state.ops.length > 0 && !state.busy;
-    $('renderBtn').disabled = !canRender;
+    const renderBtn = $('renderBtn');
+    renderBtn.disabled = !canRender;
+    renderBtn.classList.toggle('is-loading', state.busy);
     $('renderBtnLabel').textContent = state.busy ? 'Rendering…' : 'Render Video';
     $('refreshBtn').disabled = !state.connected || !state.jobId || Boolean(state.activeXhr);
     $('loadJobBtn').disabled = !state.connected || state.busy;
@@ -854,6 +1120,7 @@
       syncControls();
 
       xhr.open('POST', '/v1/render-jobs');
+      xhr.withCredentials = true;
       if (state.token) {
         xhr.setRequestHeader('Authorization', `Bearer ${state.token}`);
       }
@@ -876,6 +1143,9 @@
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(data);
         } else {
+          if (xhr.status === 401 && state.authMode === 'supabase') {
+            handleSessionExpired();
+          }
           reject(new Error(parseApiError(data, xhr.status)));
         }
       };
@@ -939,10 +1209,12 @@
         const durText = job.duration_s ? ` (${job.duration_s.toFixed(1)}s)` : '';
         setProgress('completed', 100, `Render complete${durText}. Loading preview…`, false);
         syncControls();
+        fetchRecentJobs();
         if (!state.outputBlob) {
           await loadOutput(epoch);
           if (epoch === state.pollEpoch) {
             setProgress('completed', 100, `Ready to preview & download${durText}.`, false);
+            showToast(`Render complete${durText} — ready to download.`, 'success');
           }
         }
       } else {
@@ -950,11 +1222,13 @@
         stopElapsedTimer();
         setProgress('failed', job.progress || 0, 'Rendering failed.', false);
         syncControls();
+        fetchRecentJobs();
+        showToast(job.error || 'Rendering failed.', 'error', 5000);
       }
     } catch (err) {
       if (epoch !== state.pollEpoch) return;
       state.pollFailures += 1;
-      if (state.pollFailures <= 3) {
+      if (state.pollFailures <= 3 && err.status !== 401) {
         const waitMs = state.pollFailures * 1800;
         $('jobError').textContent = `Connection hiccup (${err.message}). Retrying (${state.pollFailures}/3)…`;
         schedulePoll(epoch, waitMs);
@@ -975,6 +1249,7 @@
       validatePipeline();
     } catch (err) {
       $('formError').textContent = err.message;
+      showToast(err.message, 'error');
       return;
     }
 
@@ -1013,11 +1288,24 @@
       $('formError').textContent = err.message;
       setProgress('error', 0, err.message, false);
       syncControls();
+      showToast(err.message, 'error');
     }
   }
 
   // --- Event Listeners ---
+  $('tabLogin').addEventListener('click', () => setAuthTab('login'));
+  $('tabSignup').addEventListener('click', () => setAuthTab('signup'));
+  $('authForm').addEventListener('submit', submitSupabaseAuth);
+  $('toggleAuthPwdBtn').addEventListener('click', () => {
+    const inp = $('authPasswordInput');
+    const hidden = inp.type === 'password';
+    inp.type = hidden ? 'text' : 'password';
+    $('toggleAuthPwdBtn').textContent = hidden ? 'Hide' : 'Show';
+  });
+  $('logoutBtn').addEventListener('click', handleLogout);
+
   $('connToggle').addEventListener('click', () => {
+    if (state.authMode === 'supabase') return;
     setAuthDrawer($('authDrawer').hidden);
   });
 
@@ -1051,6 +1339,7 @@
     setProgress('idle', 0, 'Disconnected.', false);
     updateConnectionUI(false, 'Connect API key', 'Disconnected.', false);
     setAuthDrawer(true);
+    showToast('Disconnected from renderer.', 'info');
   });
 
   // File drop & selection
@@ -1103,6 +1392,17 @@
   $('sourceVideo').addEventListener('timeupdate', updateTimecode);
   $('outputVideo').addEventListener('timeupdate', updateTimecode);
 
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || $('workspaceMain').hidden) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(tag)) return;
+    const v = activeVideo();
+    if (!v || v.hidden) return;
+    e.preventDefault();
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+  });
+
   function seekTimeline(clientX) {
     if (!state.sourceURL || !state.sourceDuration) return;
     const rect = $('timelineBar').getBoundingClientRect();
@@ -1125,7 +1425,7 @@
     }
   });
 
-  // Operations & Presets
+  // Operations, Presets & Copy JSON
   $('opButtons').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-add]');
     if (!btn || state.ops.length >= 20) return;
@@ -1145,6 +1445,7 @@
       state.opErrors = {};
       $('formError').textContent = '';
       renderOps();
+      showToast(`Applied "${btn.textContent.trim()}" preset.`, 'info', 2200);
     });
   });
 
@@ -1153,6 +1454,15 @@
     state.opErrors = {};
     $('formError').textContent = '';
     renderOps();
+  });
+
+  $('copyJsonBtn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('jsonPreview').textContent);
+      showToast('Copied instructions JSON to clipboard.', 'success', 2200);
+    } catch {
+      showToast('Copy failed — select text manually.', 'error');
+    }
   });
 
   // Render, cancel, resume & download
@@ -1208,6 +1518,7 @@
       a.remove();
     } catch (err) {
       $('jobError').textContent = err.message;
+      showToast(err.message, 'error');
     } finally {
       syncControls();
     }
@@ -1216,5 +1527,5 @@
   // Initialize
   renderOps();
   setProgress('idle', 0, 'Load a video and configure edits to export.', false);
-  probeEngine(false);
+  bootstrapApp();
 })();
