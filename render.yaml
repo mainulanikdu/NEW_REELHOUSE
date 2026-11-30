@@ -4,13 +4,27 @@ services:
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /health
+    healthCheckPath: /healthz
     autoDeploy: true
     envVars:
-      - key: REELHOUSE_ALLOW_NO_AUTH
+      # Required for Production Supabase Auth (Free Tier):
+      # Paste from Supabase Dashboard -> Project Settings -> API
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      # Strict CORS allowlist (set to your Render URL, e.g. https://reelhouse-render-studio.onrender.com)
+      - key: CORS_ORIGINS
+        sync: false
+      - key: COOKIE_SECURE
         value: "1"
+      # Render Free Tier (512MB RAM & ephemeral /tmp disk) optimizations
       - key: DATA_DIR
         value: /tmp/reelhouse-data
+      - key: MAX_STORAGE_MB
+        value: "350"
+      - key: MAX_QUEUED_JOBS
+        value: "5"
       - key: WORKERS
         value: "1"
       - key: FFMPEG_PRESET
@@ -22,8 +36,11 @@ services:
       - key: FONT_PATH
         value: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
       - key: JOB_TTL_HOURS
-        value: "12"
-      # To require Bearer authentication in production, remove REELHOUSE_ALLOW_NO_AUTH
-      # and uncomment API_KEY below (Render will auto-generate a secure secret):
-      # - key: API_KEY
-      #   generateValue: true
+        value: "6"
+      # API Rate Limits (requests / minute / IP)
+      - key: RATE_LIMIT_AUTH_PER_MIN
+        value: "15"
+      - key: RATE_LIMIT_RENDER_PER_MIN
+        value: "10"
+      - key: RATE_LIMIT_API_PER_MIN
+        value: "180"

@@ -73,7 +73,74 @@ class JobStore:
                 shutil.rmtree(d, ignore_errors=True)
         self._last_cleanup = now
 
-    def cleanup_expired(self, min_interval_s: float = 600.0) -> None:
+    def active_count(self) -> int:
+        count = 0
+        for d in list(self.root.iterdir()):
+            if not d.is_dir():
+                continue
+            job = self.get(d.name)
+            if job and job.get("status") in ("queued", "rendering"):
+                count += 1
+        return count
+
+    def list_recent(self, owner_id: Optional[str] = None, limit: int = 12) -> list:
+        items = []
+        for d in list(self.root.iterdir()):
+            if not d.is_dir():
+                continue
+            job = self.get(d.name)
+            if not job:
+                continue
+            if owner_id is not None and job.get("owner_id") != owner_id:
+                continue
+            items.append(job)
+        items.sort(key=lambda j: j.get("created_at") or "", reverse=True)
+        return items[:limit]
+
+    def _dir_size(self, path: Path) -> int:
+        total = 0
+        try:
+            for p in path.rglob("*"):
+                if p.is_file():
+                    try:
+                        total += p.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+
+    def enforce_disk_budget(self, keep_jid: Optional[str] = None) -> None:
+        limit_mb = self.s.max_storage_mb
+        if limit_mb <= 0:
+            return
+        limit_bytes = limit_mb * 1048576
+        entries = []
+        total = 0
+        for d in list(self.root.iterdir()):
+            if not d.is_dir():
+                continue
+            size = self._dir_size(d)
+            total += size
+            job = self.get(d.name)
+            active = bool(job and job.get("status") in ("queued", "rendering"))
+            try:
+                mtime = d.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            entries.append((mtime, d, size, active))
+        if total <= limit_bytes:
+            return
+        entries.sort(key=lambda item: item[0])
+        for _, d, size, active in entries:
+            if total <= limit_bytes:
+                break
+            if active or (keep_jid and d.name == keep_jid):
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+            total -= size
+
+    def cleanup_expired(self, min_interval_s: float = 60.0) -> None:
         now = time.time()
         if now - self._last_cleanup < min_interval_s:
             return
@@ -94,6 +161,7 @@ class JobStore:
                 continue
             if job["status"] not in ("queued", "rendering") and age > ttl_s:
                 shutil.rmtree(d, ignore_errors=True)
+        self.enforce_disk_budget()
 
 
 class Worker:
@@ -138,3 +206,4 @@ class Worker:
             st.update(jid, status="failed", error=f"Internal error: {type(e).__name__}: {e}", finished_at=now_iso())
         finally:
             st.cleanup_expired()
+            st.enforce_disk_budget(keep_jid=jid)

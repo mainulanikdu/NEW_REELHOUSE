@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="REELHOUSE Render Studio — professional browser workspace for trimming, reframing, and captioning videos with FFmpeg.">
+  <meta name="description" content="REELHOUSE Render Studio — cloud video editing studio for 9:16 reframing, trimming, and burned-in captions powered by FFmpeg.">
   <title>REELHOUSE — Render Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f59e0b' stroke-width='2'%3E%3Crect x='2.5' y='4' width='19' height='16' rx='3' fill='%23111318'/%3E%3Cpath d='M10 9l5 3-5 3z' fill='%23f59e0b' stroke='none'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,10 +34,17 @@
         <button type="button" class="conn-chip" id="connToggle" aria-expanded="false" aria-controls="authDrawer">
           <span class="status-dot" id="connDot" aria-hidden="true"></span>
           <span class="conn-label" id="connLabel">Checking engine…</span>
-          <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="chevron" id="connChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m6 9 6 6 6-6"/>
           </svg>
         </button>
+
+        <!-- Authenticated Supabase User Menu -->
+        <div class="user-pill" id="userPill" hidden>
+          <span class="user-avatar" id="userAvatar" aria-hidden="true">U</span>
+          <span class="user-email" id="userEmail"></span>
+          <button type="button" class="btn btn-ghost btn-xs" id="logoutBtn">Sign out</button>
+        </div>
 
         <a class="docs-link" href="/docs" target="_blank" rel="noopener">
           <span>API Docs</span>
@@ -48,7 +55,62 @@
       </div>
     </header>
 
-    <!-- Collapsible Auth Drawer -->
+    <!-- Boot Loader -->
+    <section class="boot-state" id="bootState" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Initializing REELHOUSE Studio…</p>
+    </section>
+
+    <!-- Supabase Auth Gate (Shown when Supabase Auth is active & user is signed out) -->
+    <section class="auth-gate" id="authGate" aria-labelledby="authGateTitle" hidden>
+      <div class="auth-card">
+        <div class="auth-card-head">
+          <div class="auth-logo" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="4" width="19" height="16" rx="3"/>
+              <path d="M7 4v16M17 4v16M10.5 9.5 14.5 12l-4 2.5z" fill="currentColor" stroke="none"/>
+            </svg>
+          </div>
+          <h1 id="authGateTitle">Welcome to REELHOUSE</h1>
+          <p id="authGateSubtitle">Sign in to access your cloud video rendering workspace.</p>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button type="button" class="auth-tab active" id="tabLogin" role="tab" aria-selected="true">Sign in</button>
+          <button type="button" class="auth-tab" id="tabSignup" role="tab" aria-selected="false">Create account</button>
+        </div>
+
+        <form class="auth-form" id="authForm" novalidate>
+          <div class="field">
+            <label for="authEmailInput">Email address</label>
+            <input id="authEmailInput" type="email" autocomplete="email" placeholder="you@studio.com" required>
+          </div>
+
+          <div class="field">
+            <div class="field-label-row">
+              <label for="authPasswordInput">Password</label>
+              <span class="field-hint" id="authPasswordHint" hidden>Min. 8 characters</span>
+            </div>
+            <div class="password-wrap">
+              <input id="authPasswordInput" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button type="button" class="btn btn-ghost btn-xs" id="toggleAuthPwdBtn" aria-label="Toggle password visibility">Show</button>
+            </div>
+          </div>
+
+          <div class="inline-feedback error" id="authFormError" role="alert"></div>
+          <div class="inline-feedback success" id="authFormSuccess" role="status"></div>
+
+          <button type="submit" class="btn btn-primary btn-lg btn-block" id="authSubmitBtn">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span id="authSubmitLabel">Sign in</span>
+          </button>
+        </form>
+
+        <p class="auth-footnote">Secured with HttpOnly session cookies &middot; Powered by Supabase Auth</p>
+      </div>
+    </section>
+
+    <!-- Collapsible API-Key Auth Drawer (used in API_KEY / local mode) -->
     <section class="auth-drawer" id="authDrawer" aria-label="Renderer authentication" hidden>
       <div class="auth-drawer-inner">
         <div class="auth-copy">
@@ -69,7 +131,7 @@
     </section>
 
     <!-- Main Studio Workspace -->
-    <main class="workspace">
+    <main class="workspace" id="workspaceMain" hidden>
       <!-- Left / Top Hero Column: Video Monitor + Render Output -->
       <div class="stage-column">
         <section class="surface stage-panel" aria-labelledby="stageHeading">
@@ -101,7 +163,7 @@
                 </svg>
               </div>
               <p class="dropzone-title">Drop source video here</p>
-              <p class="dropzone-sub">MP4 or MOV &middot; H.264 / AAC export</p>
+              <p class="dropzone-sub" id="dropzoneSub">MP4 or MOV &middot; H.264 / AAC export</p>
               <span class="btn btn-secondary btn-sm dropzone-cta">Browse files</span>
             </div>
 
@@ -166,14 +228,16 @@
             <button type="button" class="btn btn-secondary" id="refreshBtn" disabled>Refresh status</button>
           </div>
 
-          <details class="resume-disclosure">
-            <summary>Resume an existing job ID</summary>
+          <!-- Recent Renders + Manual Resume -->
+          <details class="resume-disclosure" id="historyDisclosure">
+            <summary>Recent renders &amp; resume job</summary>
+            <div class="recent-jobs-list" id="recentJobsList"></div>
             <div class="resume-row">
               <label class="sr-only" for="existingIdInput">Existing job ID</label>
               <input id="existingIdInput" type="text" placeholder="rj_a1b2c3d4" spellcheck="false" autocomplete="off">
               <button type="button" class="btn btn-secondary btn-sm" id="loadJobBtn" disabled>Load job</button>
             </div>
-            <p class="helper-note">Rendered files are stored temporarily on the server. Download your MP4 before restart or TTL expiry.</p>
+            <p class="helper-note">Rendered files are stored temporarily and auto-pruned to stay within free-tier disk limits. Download your MP4 once ready.</p>
           </details>
         </section>
       </div>
@@ -223,18 +287,22 @@
             </button>
           </div>
 
-          <p class="pipeline-hint">Operations execute top-to-bottom. Each step sees the timeline produced by the previous step.</p>
+          <p class="pipeline-hint">Operations execute top-to-bottom. Press <kbd>Space</kbd> to toggle video playback.</p>
 
           <!-- Operations List -->
           <div class="ops-list" id="opsList"></div>
 
           <div class="ops-empty" id="opsEmpty">
-            <p>No operations added yet</p>
-            <span>Choose an operation above or pick a quick-start preset to build your render pipeline.</span>
+            <p>No operations in your pipeline</p>
+            <span>Add an operation above or click a quick-start preset to begin editing.</span>
           </div>
 
           <details class="json-disclosure">
             <summary>Inspect instructions JSON</summary>
+            <div class="json-head">
+              <span class="helper-note">Schema v1.0 payload</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="copyJsonBtn">Copy JSON</button>
+            </div>
             <pre id="jsonPreview"></pre>
           </details>
 
@@ -244,7 +312,8 @@
           <div class="render-footer">
             <p class="readiness-hint" id="readinessHint">Checking engine connection…</p>
             <button type="button" class="btn btn-primary btn-lg btn-block" id="renderBtn" disabled>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <svg class="btn-play-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M6.5 4.8a1 1 0 0 1 1.52-.85l11.2 7.2a1 1 0 0 1 0 1.7l-11.2 7.2A1 1 0 0 1 6.5 19.2V4.8Z"/>
               </svg>
               <span id="renderBtnLabel">Render Video</span>
@@ -260,15 +329,18 @@
         <summary>Rendering notes &amp; engine limits</summary>
         <div class="notes-body">
           <p>Vertical reframing exports at <strong>1080 &times; 1920</strong> (H.264 + AAC, low-memory ultrafast preset). Longer chains re-encode sequentially per step.</p>
-          <p>Captions are entered manually. Automatic speech-to-text transcription is not enabled on this render engine.</p>
+          <p>Captions are entered manually. Temporary uploads are removed immediately after rendering, and completed files are pruned automatically to keep free-tier storage healthy.</p>
         </div>
       </details>
       <div class="footer-meta">
-        <span>REELHOUSE Render Engine 1.0</span>
+        <span>REELHOUSE Render Engine 2.0</span>
         <a href="/docs" target="_blank" rel="noopener">OpenAPI Docs ↗</a>
       </div>
     </footer>
   </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
 
   <script src="/static/app.js" defer></script>
 </body>

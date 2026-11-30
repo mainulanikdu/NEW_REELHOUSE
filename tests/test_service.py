@@ -273,3 +273,130 @@ def test_ffmpeg_timeout_and_exact_error_capture():
     assert "timed out after 1s" in str(exc_timeout.value)
 
 
+class _FakeSupabaseAuth:
+    def __init__(self):
+        self.users = {}
+        self.tokens = {}
+
+    async def signup(self, email: str, password: str):
+        uid = f"usr_{len(self.users) + 1}"
+        user = {"id": uid, "email": email, "created_at": "2026-01-01T00:00:00Z"}
+        self.users[email] = (password, user)
+        tok = f"tok_{uid}"
+        self.tokens[tok] = user
+        return {"user": user, "access_token": tok, "refresh_token": f"ref_{uid}", "expires_in": 3600, "needs_email_confirmation": False}
+
+    async def login(self, email: str, password: str):
+        from app.auth import AuthError
+        entry = self.users.get(email)
+        if not entry or entry[0] != password:
+            raise AuthError(401, "invalid_credentials", "Invalid email or password")
+        user = entry[1]
+        tok = f"tok_{user['id']}"
+        self.tokens[tok] = user
+        return {"user": user, "access_token": tok, "refresh_token": f"ref_{user['id']}", "expires_in": 3600}
+
+    async def refresh(self, refresh_token: str):
+        from app.auth import AuthError
+        raise AuthError(401, "session_expired", "expired")
+
+    async def verify_token(self, access_token: str):
+        return self.tokens.get(access_token)
+
+    async def logout(self, access_token: str):
+        self.tokens.pop(access_token, None)
+
+
+def test_supabase_auth_flow_and_user_isolation(tmp_path, monkeypatch, samples):
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("REELHOUSE_ALLOW_NO_AUTH", raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CORS_ORIGINS", "https://studio.example.com")
+    fake_sb = _FakeSupabaseAuth()
+
+    with TestClient(create_app(supabase_client=fake_sb)) as c:
+        # Public liveness & config work without auth
+        assert c.get("/healthz").status_code == 200
+        cfg = c.get("/auth/config").json()
+        assert cfg["auth_mode"] == "supabase" and cfg["supabase_enabled"] is True
+
+        # Protected routes reject unauthenticated requests
+        assert c.get("/health").status_code == 401
+        assert c.get("/v1/render-jobs").status_code == 401
+
+        # Input validation on signup
+        assert c.post("/auth/signup", json={"email": "bad-email", "password": "password123"}).status_code == 422
+        assert c.post("/auth/signup", json={"email": "a@example.com", "password": "short"}).status_code == 422
+
+        # User A signup sets HttpOnly session cookie and unlocks protected APIs
+        s1 = c.post("/auth/signup", json={"email": "alice@example.com", "password": "password123"})
+        assert s1.status_code == 200 and s1.json()["authenticated"] is True
+        assert c.get("/auth/me").json()["user"]["email"] == "alice@example.com"
+        assert c.get("/health").status_code == 200
+
+        # Submit render job as Alice
+        with open(samples / "sample.mp4", "rb") as fh:
+            rj = c.post(
+                "/v1/render-jobs",
+                data={"instructions": ins({"op": "cut_range", "start": 1, "end": 2})},
+                files={"video": ("sample.mp4", fh, "video/mp4")},
+            )
+        assert rj.status_code == 202
+        alice_jid = rj.json()["job_id"]
+        assert any(j["job_id"] == alice_jid for j in c.get("/v1/render-jobs").json()["jobs"])
+
+        # Logout revokes session
+        assert c.post("/auth/logout").status_code == 200
+        assert c.get("/auth/me").json()["authenticated"] is False
+        assert c.get("/v1/render-jobs").status_code == 401
+
+        # User B cannot access User A's job
+        s2 = c.post("/auth/signup", json={"email": "bob@example.com", "password": "password123"})
+        assert s2.status_code == 200
+        assert c.get(f"/v1/render-jobs/{alice_jid}").status_code == 404
+        assert c.get("/v1/render-jobs").json()["jobs"] == []
+
+        # Strict CORS & security headers
+        cors = c.get("/healthz", headers={"Origin": "https://studio.example.com"})
+        assert cors.headers.get("access-control-allow-origin") == "https://studio.example.com"
+        assert cors.headers.get("access-control-allow-credentials") == "true"
+        assert cors.headers.get("x-content-type-options") == "nosniff"
+        bad_cors = c.get("/healthz", headers={"Origin": "https://evil.example.com"})
+        assert "access-control-allow-origin" not in bad_cors.headers
+
+
+def test_rate_limiting_and_disk_budget_eviction(tmp_path, monkeypatch):
+    from app.config import Settings
+    from app.jobs import JobStore
+
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("RATE_LIMIT_AUTH_PER_MIN", "2")
+    fake_sb = _FakeSupabaseAuth()
+
+    with TestClient(create_app(supabase_client=fake_sb)) as c:
+        assert c.post("/auth/login", json={"email": "x@example.com", "password": "wrong"}).status_code == 401
+        assert c.post("/auth/login", json={"email": "x@example.com", "password": "wrong"}).status_code == 401
+        r3 = c.post("/auth/login", json={"email": "x@example.com", "password": "wrong"})
+        assert r3.status_code == 429 and r3.json()["error"] == "rate_limited"
+        assert int(r3.headers["retry-after"]) >= 1
+
+    # Disk budget eviction removes oldest completed job when exceeding MAX_STORAGE_MB
+    monkeypatch.setenv("MAX_STORAGE_MB", "1")
+    store = JobStore(Settings())
+    old_dir = store.dir("rj_00000001")
+    new_dir = store.dir("rj_00000002")
+    old_dir.mkdir(parents=True)
+    new_dir.mkdir(parents=True)
+    store.save("rj_00000001", {"job_id": "rj_00000001", "status": "completed"})
+    store.save("rj_00000002", {"job_id": "rj_00000002", "status": "completed"})
+    (old_dir / "output.mp4").write_bytes(b"0" * (700 * 1024))
+    (new_dir / "output.mp4").write_bytes(b"1" * (700 * 1024))
+    import os
+    os.utime(old_dir, (1_000_000, 1_000_000))
+    store.enforce_disk_budget(keep_jid="rj_00000002")
+    assert not old_dir.exists()
+    assert new_dir.exists()
+
+
+

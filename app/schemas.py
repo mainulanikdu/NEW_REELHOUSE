@@ -1,10 +1,12 @@
-"""Validation of the `instructions` JSON document (schema_version 1.0)."""
+"""Validation of the `instructions` JSON document (schema_version 1.0) and auth payloads."""
 import json
+import re
 from typing import Annotated, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 SUPPORTED_OPS = {"shorten_segment", "cut_range", "reframe", "overlay_text", "captions"}
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class InstructionError(Exception):
@@ -139,3 +141,30 @@ def parse_instructions(raw: str) -> Instructions:
                                      "message": "captions with source='auto_transcribe' is not supported (no speech-to-text in this service). "
                                                 "Use source='manual' with segments, or overlay_text."})
     return ins
+
+
+class _AuthBase(_Base):
+    email: str = Field(min_length=5, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _clean_email(cls, v: str) -> str:
+        email = v.strip().lower()
+        if not EMAIL_RE.match(email):
+            raise ValueError("Enter a valid email address")
+        return email
+
+
+class SignupRequest(_AuthBase):
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Password must not be blank")
+        return v
+
+
+class LoginRequest(_AuthBase):
+    password: str = Field(min_length=1, max_length=128)
